@@ -1,6 +1,6 @@
 # RepairOps
 
-A property-management platform for independent residential managers (100–2,000 units), targeting feature parity with Buildium. RepairOps combines AI-assisted maintenance coordination with a real double-entry accounting engine and lease/rent management.
+A property-management platform for independent residential managers (100–2,000 units). RepairOps combines AI-assisted maintenance coordination with a real double-entry accounting engine and lease/rent management.
 
 - **Maintenance & vendors** — tenant intake, AI triage, vendor recommendation & dispatch, owner approvals, invoice review, immutable audit trail.
 - **Accounting** — company chart of accounts, double-entry general ledger, bank/trust accounts, trial balance, financial rollups.
