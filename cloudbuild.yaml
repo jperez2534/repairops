@@ -1,0 +1,48 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-t"
+      - "gcr.io/$PROJECT_ID/repairops:$COMMIT_SHA"
+      - "-t"
+      - "gcr.io/$PROJECT_ID/repairops:latest"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "push"
+      - "gcr.io/$PROJECT_ID/repairops:$COMMIT_SHA"
+
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "push"
+      - "gcr.io/$PROJECT_ID/repairops:latest"
+
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: gcloud
+    args:
+      - "run"
+      - "deploy"
+      - "repairops"
+      - "--image"
+      - "gcr.io/$PROJECT_ID/repairops:$COMMIT_SHA"
+      - "--region"
+      - "us-central1"
+      - "--platform"
+      - "managed"
+      - "--allow-unauthenticated"
+      - "--add-cloudsql-instances"
+      - "${_CLOUD_SQL_CONNECTION}"
+      - "--set-secrets"
+      - "DATABASE_URL=repairops-database-url:latest,GEMINI_API_KEY=repairops-gemini-api-key:latest,AUTH_SECRET=repairops-auth-secret:latest,TWILIO_ACCOUNT_SID=repairops-twilio-sid:latest,TWILIO_AUTH_TOKEN=repairops-twilio-token:latest,TWILIO_FROM_NUMBER=repairops-twilio-from:latest,EMAIL_PROVIDER_API_KEY=repairops-email-api-key:latest"
+      - "--set-env-vars"
+      - "GCP_PROJECT_ID=$PROJECT_ID,GCS_BUCKET_NAME=${_GCS_BUCKET},APP_BASE_URL=${_APP_BASE_URL},ENABLE_REAL_MESSAGING=false,DEBUG_AI=false"
+
+substitutions:
+  _CLOUD_SQL_CONNECTION: "PROJECT:REGION:INSTANCE"
+  _GCS_BUCKET: "repairops-attachments"
+  _APP_BASE_URL: "https://repairops-PROJECT.run.app"
+
+images:
+  - "gcr.io/$PROJECT_ID/repairops:$COMMIT_SHA"
+  - "gcr.io/$PROJECT_ID/repairops:latest"

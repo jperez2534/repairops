@@ -1,0 +1,940 @@
+// RepairOps - Multi-tenant maintenance coordination platform
+// Row-level security (RLS) notes at bottom of file
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum Role {
+  ADMIN
+  OPERATIONS_MANAGER
+  MAINTENANCE_COORDINATOR
+  PROPERTY_MANAGER
+  OWNER
+  VENDOR
+  TENANT
+}
+
+enum PropertyType {
+  SINGLE_FAMILY
+  MULTIFAMILY
+  TOWNHOME
+  CONDO
+}
+
+enum WorkOrderStatus {
+  NEW
+  NEEDS_TENANT_INFO
+  NEEDS_REVIEW
+  READY_TO_DISPATCH
+  VENDOR_ASSIGNED
+  WAITING_VENDOR_ACCEPTANCE
+  VENDOR_ACCEPTED
+  SCHEDULED
+  IN_PROGRESS
+  WAITING_OWNER_APPROVAL
+  OWNER_APPROVED
+  OWNER_REJECTED
+  COMPLETED_PENDING_REVIEW
+  INVOICE_PENDING
+  INVOICE_REVIEW
+  CLOSED
+  CANCELLED
+  ESCALATED
+}
+
+enum WorkOrderUrgency {
+  EMERGENCY
+  URGENT
+  ROUTINE
+  COSMETIC
+  NEEDS_REVIEW
+}
+
+enum WorkOrderCategory {
+  PLUMBING
+  HVAC
+  ELECTRICAL
+  APPLIANCE
+  PEST
+  LOCK_KEY
+  ROOF_GUTTER
+  WATER_INTRUSION
+  STRUCTURAL
+  LANDSCAPING
+  CLEANING
+  GENERAL_HANDYMAN
+  OTHER
+}
+
+enum MessageChannel {
+  SMS
+  EMAIL
+  IN_APP
+  SYSTEM
+}
+
+enum MessageVisibility {
+  INTERNAL
+  TENANT_VISIBLE
+  OWNER_VISIBLE
+  VENDOR_VISIBLE
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  QUESTION
+  EXPIRED
+  CANCELLED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum AttachmentType {
+  PHOTO
+  VIDEO
+  PDF
+  INVOICE
+  OTHER
+}
+
+enum AutomationMode {
+  MANUAL
+  SUGGEST_ONLY
+  AUTO_DISPATCH
+}
+
+enum AuditAction {
+  WORK_ORDER_CREATED
+  AI_TRIAGE_COMPLETED
+  AI_CLASSIFICATION_OVERRIDDEN
+  STATUS_CHANGED
+  VENDOR_RECOMMENDED
+  VENDOR_ASSIGNED
+  VENDOR_DISPATCHED
+  VENDOR_ACCEPTED
+  VENDOR_DECLINED
+  VENDOR_TIMEOUT
+  OWNER_APPROVAL_REQUESTED
+  OWNER_APPROVED
+  OWNER_REJECTED
+  OWNER_QUESTION
+  TENANT_MESSAGE_SENT
+  INTERNAL_NOTE_ADDED
+  INVOICE_UPLOADED
+  INVOICE_APPROVED
+  INVOICE_REJECTED
+  EMERGENCY_ESCALATED
+  HUMAN_OVERRIDE
+  ATTACHMENT_UPLOADED
+}
+
+enum ActorType {
+  USER
+  TENANT
+  OWNER
+  VENDOR
+  SYSTEM
+  AI
+}
+
+enum SecureTokenType {
+  TENANT_INTAKE
+  VENDOR_JOB
+  OWNER_APPROVAL
+}
+
+enum VendorTrade {
+  PLUMBING
+  HVAC
+  ELECTRICAL
+  APPLIANCE
+  PEST
+  LOCK_KEY
+  ROOF_GUTTER
+  LANDSCAPING
+  CLEANING
+  GENERAL_HANDYMAN
+  OTHER
+}
+
+// ─── Core tenant (SaaS) ──────────────────────────────────────────────────────
+
+model Company {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  settings CompanySettings?
+
+  users      User[]
+  properties Property[]
+  owners     Owner[]
+  vendors    Vendor[]
+  workOrders WorkOrder[]
+  messages   Message[]
+  approvals  Approval[]
+  invoices   Invoice[]
+  auditLogs  AuditLog[]
+  attachments Attachment[]
+  secureTokens SecureToken[]
+
+  // Accounting & Leasing
+  glAccounts       GLAccount[]
+  bankAccounts     BankAccount[]
+  journalEntries   JournalEntry[]
+  leases           Lease[]
+  recurringCharges RecurringCharge[]
+  leasePayments    LeasePayment[]
+
+  @@index([slug])
+}
+
+model CompanySettings {
+  id        String @id @default(cuid())
+  companyId String @unique
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  defaultApprovalThreshold Decimal @default(500) @db.Decimal(10, 2)
+  automationMode           AutomationMode @default(SUGGEST_ONLY)
+  vendorAcceptanceSlaHours Int @default(4)
+  emergencyEscalationEmail String?
+  timezone                 String @default("America/Chicago")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ─── Users & Auth ────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  companyId    String
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  email        String
+  name         String
+  role         Role
+  authProviderId String? @unique
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  assignedWorkOrders WorkOrder[] @relation("AssignedCoordinator")
+  auditLogs          AuditLog[]  @relation("AuditActor")
+  messages           Message[]   @relation("MessageSender")
+
+  @@unique([companyId, email])
+  @@index([companyId, role])
+  @@index([authProviderId])
+}
+
+// ─── Portfolio ───────────────────────────────────────────────────────────────
+
+model Property {
+  id          String       @id @default(cuid())
+  companyId   String
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String?
+  type        PropertyType
+  addressLine1 String
+  addressLine2 String?
+  city        String
+  state       String
+  zipCode     String
+  approvalThresholdOverride Decimal? @db.Decimal(10, 2)
+  preferredVendorIds String[] @default([])
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  units       Unit[]
+  owners      PropertyOwner[]
+  workOrders  WorkOrder[]
+  attachments Attachment[]
+  leases         Lease[]
+  journalEntries JournalEntry[]
+
+  @@index([companyId])
+  @@index([companyId, zipCode])
+}
+
+model Unit {
+  id         String   @id @default(cuid())
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  unitNumber String?
+  bedrooms   Int?
+  bathrooms  Float?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  tenants    Tenant[]
+  workOrders WorkOrder[]
+  leases     Lease[]
+
+  @@index([propertyId])
+}
+
+model Tenant {
+  id        String   @id @default(cuid())
+  unitId    String
+  unit      Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  name      String
+  email     String?
+  phone     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workOrders WorkOrder[]
+  leaseTenants LeaseTenant[]
+
+  @@index([unitId])
+  @@index([email])
+  @@index([phone])
+}
+
+model Owner {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  email     String
+  phone     String?
+  approvalThresholdOverride Decimal? @db.Decimal(10, 2)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  properties PropertyOwner[]
+  approvals  Approval[]
+
+  @@index([companyId])
+  @@index([companyId, email])
+}
+
+model PropertyOwner {
+  id         String   @id @default(cuid())
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  ownerId    String
+  owner      Owner    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownershipPercent Decimal @default(100) @db.Decimal(5, 2)
+  createdAt  DateTime @default(now())
+
+  @@unique([propertyId, ownerId])
+  @@index([ownerId])
+}
+
+// ─── Vendors ─────────────────────────────────────────────────────────────────
+
+model Vendor {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  companyName String
+  contactName String?
+  contactEmail String
+  contactPhone String?
+  trades      VendorTrade[]
+  serviceZipCodes String[]
+  emergencyAvailable Boolean @default(false)
+  preferredPropertyIds String[] @default([])
+  insuranceVerified Boolean @default(false)
+  licenseVerified   Boolean @default(false)
+  avgResponseTimeHours Float?
+  rating        Float?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  workOrders WorkOrder[] @relation("AssignedVendor")
+  invoices   Invoice[]
+
+  @@index([companyId])
+  @@index([companyId, isActive])
+}
+
+// ─── Work Orders (central entity) ────────────────────────────────────────────
+
+model WorkOrder {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  propertyId  String
+  property    Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  unitId      String?
+  unit        Unit?    @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  tenantId    String?
+  tenant      Tenant?  @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  title             String
+  description       String
+  status            WorkOrderStatus @default(NEW)
+  urgency           WorkOrderUrgency @default(NEEDS_REVIEW)
+  category          WorkOrderCategory @default(OTHER)
+  trade             String?
+
+  aiSummary         String?
+  aiConfidence      Float?
+  emergencyFlag     Boolean @default(false)
+  habitabilityFlag  Boolean @default(false)
+  safetyConcern     Boolean @default(false)
+
+  activelyDamaging  Boolean @default(false)
+  accessNotes       String?
+  petNotes          String?
+  preferredTimes    String?
+
+  estimateAmount    Decimal? @db.Decimal(10, 2)
+  finalCostAmount   Decimal? @db.Decimal(10, 2)
+
+  assignedCoordinatorId String?
+  assignedCoordinator   User?   @relation("AssignedCoordinator", fields: [assignedCoordinatorId], references: [id], onDelete: SetNull)
+  assignedVendorId      String?
+  assignedVendor        Vendor? @relation("AssignedVendor", fields: [assignedVendorId], references: [id], onDelete: SetNull)
+
+  vendorDispatchedAt    DateTime?
+  vendorAcceptedAt      DateTime?
+  vendorDeclinedAt      DateTime?
+  scheduledAt           DateTime?
+  completedAt           DateTime?
+  closedAt              DateTime?
+
+  emergencyOverrideUsed Boolean @default(false)
+  classificationOverrideReason String?
+
+  pmsSyncStatus     String? // placeholder for PMS integration
+  pmsExternalId     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  messages    Message[]
+  approvals   Approval[]
+  invoices    Invoice[]
+  attachments Attachment[]
+  auditLogs   AuditLog[]
+
+  @@index([companyId, status])
+  @@index([companyId, urgency])
+  @@index([companyId, category])
+  @@index([companyId, createdAt])
+  @@index([companyId, assignedCoordinatorId])
+  @@index([companyId, assignedVendorId])
+  @@index([propertyId])
+  @@index([emergencyFlag])
+}
+
+// ─── Messages ────────────────────────────────────────────────────────────────
+
+model Message {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  workOrderId String
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+
+  channel     MessageChannel
+  visibility  MessageVisibility @default(INTERNAL)
+  direction   String @default("outbound") // inbound | outbound
+  subject     String?
+  body        String
+  recipientEmail String?
+  recipientPhone String?
+
+  senderUserId String?
+  senderUser   User? @relation("MessageSender", fields: [senderUserId], references: [id], onDelete: SetNull)
+
+  externalId  String?
+  sendStatus  String @default("pending") // pending | sent | failed | delivered
+  sendError   String?
+  sentAt      DateTime?
+
+  createdAt DateTime @default(now())
+
+  attachments Attachment[]
+
+  @@index([companyId, workOrderId])
+  @@index([workOrderId, createdAt])
+  @@index([sendStatus])
+}
+
+// ─── Approvals ───────────────────────────────────────────────────────────────
+
+model Approval {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  workOrderId String
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  ownerId     String
+  owner       Owner    @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  status      ApprovalStatus @default(PENDING)
+  amountRequested Decimal @db.Decimal(10, 2)
+  pmRecommendation String?
+  aiDraftMessage   String?
+  ownerQuestion    String?
+  ownerResponse    String?
+  decidedAt   DateTime?
+  expiresAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([companyId, status])
+  @@index([workOrderId])
+  @@index([ownerId])
+}
+
+// ─── Invoices ────────────────────────────────────────────────────────────────
+
+model Invoice {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  workOrderId String
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  vendorId    String
+  vendor      Vendor   @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  status      InvoiceStatus @default(DRAFT)
+  amount      Decimal @db.Decimal(10, 2)
+  estimateVariance Decimal? @db.Decimal(10, 2)
+  notes       String?
+  reviewedAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  attachments Attachment[]
+
+  @@index([companyId, status])
+  @@index([workOrderId])
+}
+
+// ─── Attachments ─────────────────────────────────────────────────────────────
+
+model Attachment {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  type        AttachmentType
+  fileName    String
+  mimeType    String
+  fileSizeBytes Int
+  storageKey  String
+  storageBucket String?
+
+  workOrderId String?
+  workOrder   WorkOrder? @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  messageId   String?
+  message     Message?   @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  invoiceId   String?
+  invoice     Invoice?   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  propertyId  String?
+  property    Property?  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  uploadedByActorType ActorType?
+  uploadedByActorId   String?
+
+  createdAt DateTime @default(now())
+
+  @@index([companyId])
+  @@index([workOrderId])
+  @@index([storageKey])
+}
+
+// ─── Audit Logs ──────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  actorType   ActorType
+  actorId     String?
+  actorUserId String?
+  actorUser   User? @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  action      AuditAction
+  entityType  String
+  entityId    String
+
+  beforeState Json?
+  afterState  Json?
+  metadata    Json?
+
+  workOrderId String?
+  workOrder   WorkOrder? @relation(fields: [workOrderId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([entityType, entityId])
+  @@index([workOrderId, createdAt])
+  @@index([action])
+}
+
+// ─── Secure Tokens (public pages) ────────────────────────────────────────────
+
+model SecureToken {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  token     String   @unique
+  type      SecureTokenType
+  entityId  String
+  expiresAt DateTime
+  revokedAt DateTime?
+  usedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([token])
+  @@index([companyId, type, entityId])
+  @@index([expiresAt])
+}
+
+// ─── Accounting & Leasing enums ──────────────────────────────────────────────
+
+enum GLAccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum GLAccountSubtype {
+  BANK
+  CURRENT_ASSET
+  ACCOUNTS_RECEIVABLE
+  FIXED_ASSET
+  CURRENT_LIABILITY
+  ACCOUNTS_PAYABLE
+  SECURITY_DEPOSIT_LIABILITY
+  PREPAID_RENT_LIABILITY
+  EQUITY
+  OPERATING_INCOME
+  OPERATING_EXPENSE
+  OTHER
+}
+
+enum BankAccountType {
+  CHECKING
+  SAVINGS
+  TRUST
+}
+
+enum JournalEntryType {
+  MANUAL_JOURNAL
+  LEASE_CHARGE
+  LEASE_PAYMENT
+  LEASE_CREDIT
+  LEASE_REFUND
+  VENDOR_BILL
+  BILL_PAYMENT
+  OWNER_CONTRIBUTION
+  OWNER_DISTRIBUTION
+  BANK_DEPOSIT
+  BANK_TRANSFER
+  ADJUSTMENT
+  OPENING_BALANCE
+}
+
+enum LeaseStatus {
+  DRAFT
+  ACTIVE
+  MONTH_TO_MONTH
+  EXPIRED
+  TERMINATED
+  RENEWED
+}
+
+enum LeaseChargeCategory {
+  RENT
+  LATE_FEE
+  UTILITY
+  DEPOSIT
+  PET_FEE
+  PARKING
+  APPLICATION_FEE
+  OTHER
+}
+
+enum RecurringFrequency {
+  ONE_TIME
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  QUARTERLY
+  ANNUALLY
+}
+
+enum PaymentMethod {
+  CASH
+  CHECK
+  ACH
+  CREDIT_CARD
+  DEBIT_CARD
+  MONEY_ORDER
+  ONLINE
+  OTHER
+}
+
+// ─── Chart of Accounts ───────────────────────────────────────────────────────
+
+model GLAccount {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  code        String
+  name        String
+  type        GLAccountType
+  subtype     GLAccountSubtype @default(OTHER)
+  description String?
+
+  // Stable key for system/default accounts (e.g. "accounts_receivable"); null for user accounts
+  systemKey   String?
+
+  parentId    String?
+  parent      GLAccount?  @relation("GLAccountTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children    GLAccount[] @relation("GLAccountTree")
+
+  isActive    Boolean  @default(true)
+  isDefault   Boolean  @default(false)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  journalLines JournalLine[]
+  bankAccounts BankAccount[]
+  recurringCharges RecurringCharge[]
+
+  @@unique([companyId, code])
+  @@unique([companyId, systemKey])
+  @@index([companyId, type])
+  @@index([companyId, isActive])
+}
+
+model BankAccount {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  name        String
+  type        BankAccountType @default(CHECKING)
+  isTrust     Boolean  @default(false)
+
+  glAccountId String
+  glAccount   GLAccount @relation(fields: [glAccountId], references: [id], onDelete: Restrict)
+
+  accountNumberMasked String?
+  routingNumberMasked String?
+
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  journalEntries JournalEntry[]
+  leasePayments  LeasePayment[]
+
+  @@index([companyId])
+  @@index([companyId, isActive])
+}
+
+// ─── General Ledger (double-entry) ───────────────────────────────────────────
+
+model JournalEntry {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  entryDate   DateTime
+  type        JournalEntryType @default(MANUAL_JOURNAL)
+  memo        String?
+  reference   String?
+
+  // Optional segment dimensions for property/lease-level reporting
+  propertyId  String?
+  property    Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  unitId      String?
+  leaseId     String?
+  lease       Lease?    @relation(fields: [leaseId], references: [id], onDelete: SetNull)
+
+  bankAccountId String?
+  bankAccount   BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
+  // Reversals (immutable ledger: never edit posted entries, reverse them)
+  isReversal        Boolean @default(false)
+  reversalOfEntryId String?
+  reversedByEntryId String?
+
+  createdByUserId String?
+  createdAt   DateTime @default(now())
+
+  lines       JournalLine[]
+  leasePayment LeasePayment?
+
+  @@index([companyId, entryDate])
+  @@index([companyId, type])
+  @@index([leaseId])
+  @@index([propertyId])
+  @@index([bankAccountId])
+}
+
+model JournalLine {
+  id          String   @id @default(cuid())
+  journalEntryId String
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+
+  glAccountId String
+  glAccount   GLAccount @relation(fields: [glAccountId], references: [id], onDelete: Restrict)
+
+  debit       Decimal  @default(0) @db.Decimal(12, 2)
+  credit      Decimal  @default(0) @db.Decimal(12, 2)
+  memo        String?
+
+  @@index([journalEntryId])
+  @@index([glAccountId])
+}
+
+// ─── Leasing ─────────────────────────────────────────────────────────────────
+
+model Lease {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  propertyId  String
+  property    Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  unitId      String
+  unit        Unit     @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  status      LeaseStatus @default(DRAFT)
+  startDate   DateTime
+  endDate     DateTime?
+  isMonthToMonth Boolean @default(false)
+
+  rentAmount    Decimal @db.Decimal(10, 2)
+  depositAmount Decimal @default(0) @db.Decimal(10, 2)
+  rentDueDay    Int     @default(1)
+  lateFeeAmount Decimal @default(0) @db.Decimal(10, 2)
+  lateFeeGraceDays Int  @default(5)
+
+  moveInDate  DateTime?
+  moveOutDate DateTime?
+  notes       String?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenants          LeaseTenant[]
+  recurringCharges RecurringCharge[]
+  payments         LeasePayment[]
+  journalEntries   JournalEntry[]
+
+  @@index([companyId, status])
+  @@index([propertyId])
+  @@index([unitId])
+}
+
+model LeaseTenant {
+  id        String   @id @default(cuid())
+  leaseId   String
+  lease     Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@unique([leaseId, tenantId])
+  @@index([tenantId])
+}
+
+model RecurringCharge {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leaseId     String
+  lease       Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+
+  category    LeaseChargeCategory @default(RENT)
+  glAccountId String
+  glAccount   GLAccount @relation(fields: [glAccountId], references: [id], onDelete: Restrict)
+
+  amount      Decimal  @db.Decimal(10, 2)
+  frequency   RecurringFrequency @default(MONTHLY)
+  dayOfMonth  Int      @default(1)
+  memo        String?
+
+  startDate   DateTime
+  endDate     DateTime?
+  nextRunDate DateTime?
+  lastRunDate DateTime?
+  isActive    Boolean  @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([companyId, isActive])
+  @@index([leaseId])
+  @@index([nextRunDate])
+}
+
+model LeasePayment {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leaseId     String
+  lease       Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+
+  tenantId    String?
+  amount      Decimal  @db.Decimal(10, 2)
+  method      PaymentMethod @default(ACH)
+  receivedDate DateTime
+  reference   String?
+  memo        String?
+
+  bankAccountId String?
+  bankAccount   BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+
+  // GL posting for this payment (debit bank / credit AR)
+  journalEntryId String? @unique
+  journalEntry   JournalEntry? @relation(fields: [journalEntryId], references: [id], onDelete: SetNull)
+
+  createdByUserId String?
+  createdAt   DateTime @default(now())
+
+  @@index([companyId, receivedDate])
+  @@index([leaseId])
+}
+
+// ─── RLS Notes (for future Supabase/Postgres RLS) ───────────────────────────
+// Apply RLS policies on: Company, User, Property, Unit, Tenant, Owner, Vendor,
+// WorkOrder, Message, Approval, Invoice, Attachment, AuditLog
+// Policy pattern: company_id = current_setting('app.current_company_id')::text
+// Tenant/Vendor/Owner public token pages bypass RLS via service role + token validation
+// Messages with visibility=INTERNAL must never be exposed to TENANT/OWNER/VENDOR roles
