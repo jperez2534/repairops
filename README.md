@@ -6,7 +6,6 @@ A property-management platform for independent residential managers (100–2,000
 - **Accounting** — company chart of accounts, double-entry general ledger, bank/trust accounts, trial balance, financial rollups.
 - **Leasing** — leases, tenants, recurring rent charges, tenant payments, and per-lease A/R ledgers posted straight to the GL.
 
-See the [Buildium Feature Parity Roadmap](#buildium-feature-parity-roadmap) for what's built and what's next.
 
 ## Tech Stack
 
